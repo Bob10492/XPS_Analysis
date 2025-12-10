@@ -2,7 +2,10 @@ import numpy as np
 import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
 from scipy.signal import savgol_filter
-from config import SPECTRUM_CONFIG, FITTING_CONFIG, PLOTTING_CONFIG, FILE_CONFIG
+
+# 先导入配置
+from config import SPECTRUM_CONFIG, FITTING_CONFIG, FILE_CONFIG
+from config import PLOTTING_CONFIG  # 这会调用函数生成动态配置
 # ==========================================
 # 1. 核心解析模块 (使用配置参数)
 # ==========================================
