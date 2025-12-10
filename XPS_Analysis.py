@@ -2,11 +2,11 @@ import numpy as np
 import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
 from scipy.signal import savgol_filter
-
+from config import SPECTRUM_CONFIG, FITTING_CONFIG, PLOTTING_CONFIG, FILE_CONFIG
 # ==========================================
-# 1. 核心解析模块 (保持不变，负责稳健读取数据)
+# 1. 核心解析模块 (使用配置参数)
 # ==========================================
-def parse_vms_txt(filepath, region_name="O 1s"):
+def parse_vms_txt(filepath, region_name=SPECTRUM_CONFIG['region_name']):
     """
     Robustly parses Kratos .vms.txt files, handling interleaved data.
     """
@@ -26,7 +26,7 @@ def parse_vms_txt(filepath, region_name="O 1s"):
     data_start_idx = -1
     start_ke = 0
     step = 0.1
-    photon_energy = 1486.69 # Al K-alpha source
+    photon_energy = SPECTRUM_CONFIG['photon_energy']
     
     # Search for metadata
     for i in range(start_idx, min(start_idx + 100, len(lines))):
@@ -127,7 +127,7 @@ def preprocess_and_calibrate(be, intensity, target_lattice_be=529.2):
     return calibrated_be, intensity, shift
 
 # ==========================================
-# 3. 拟合逻辑 (针对校准后的数据优化)
+# 3. 拟合逻辑 (使用配置参数)
 # ==========================================
 def gaussian(x, amp, cen, wid):
     return amp * np.exp(-(x - cen)**2 / (2 * wid**2))
@@ -135,7 +135,7 @@ def gaussian(x, amp, cen, wid):
 def two_peaks_model(x, a1, c1, w1, a2, c2, w2, const, slope):
     return gaussian(x, a1, c1, w1) + gaussian(x, a2, c2, w2) + const + slope * x
 
-def fit_o1s_calibrated(be, intensity, sample_name):
+def fit_xps_spectrum(be, intensity, sample_name):
     max_int = np.max(intensity)
     norm_int = intensity / max_int
     
@@ -167,33 +167,23 @@ def fit_o1s_calibrated(be, intensity, sample_name):
     return popt, vacancy_ratio, max_int
 
 # ==========================================
-# 4. 主程序与绘图
+# 4. 绘图函数 (使用配置参数)
 # ==========================================
-file_snpc = 'zhangshuning-SNPC.vms.txt'
-file_non = 'zhangshuning-SNPC-noncrystl.vms.txt'
+def plot_spectrum(ax, be, intensity, name):
+    if be is None: 
+        return
 
-# 1. 读取
-be_snpc_raw, int_snpc_raw = parse_vms_txt(file_snpc, "O 1s")
-be_non_raw, int_non_raw = parse_vms_txt(file_non, "O 1s")
-
-# 2. 预处理与校准 (Calibration Step)
-# 强制将主峰对齐到 529.2 eV
-be_snpc, int_snpc, shift1 = preprocess_and_calibrate(be_snpc_raw, int_snpc_raw, target_lattice_be=529.2)
-be_non, int_non, shift2 = preprocess_and_calibrate(be_non_raw, int_non_raw, target_lattice_be=529.2)
-
-print(f"校准结果: SNPC 偏移 {shift1:+.2f} eV, Non-crystal 偏移 {shift2:+.2f} eV")
-
-# 3. 绘图
-fig, axes = plt.subplots(1, 2, figsize=(14, 6))
-
-def plot_final(ax, be, intensity, name):
-    if be is None: return
-
-    res = fit_o1s_calibrated(be, intensity, name)
-    
+    res = fit_xps_spectrum(be, intensity, name)
     norm_int = intensity / np.max(intensity)
+    
+    # 从配置获取绘图参数
+    plot_config = PLOTTING_CONFIG
+    
     # 画原始数据点
-    ax.scatter(be, norm_int, color='#888888', s=15, alpha=0.6, label='Calibrated Data')
+    data_config = plot_config['data_point']
+    ax.scatter(be, norm_int, color=data_config['color'], 
+               s=data_config['size'], alpha=data_config['alpha'], 
+               label=data_config['label'])
     
     if res:
         popt, ratio, _ = res
@@ -205,31 +195,85 @@ def plot_final(ax, be, intensity, name):
         y_lat = gaussian(x_eval, popt[0], popt[1], popt[2]) + bg
         y_vac = gaussian(x_eval, popt[3], popt[4], popt[5]) + bg
         
-        # 绘图 - 填充颜色
-        ax.plot(x_eval, y_fit, 'k--', linewidth=2, label='Total Fit')
+        # 绘图 - 使用配置的颜色和样式
+        fit_config = plot_config['fit_curve']
+        ax.plot(x_eval, y_fit, color=fit_config['color'], 
+                linestyle=fit_config['linestyle'], 
+                linewidth=fit_config['linewidth'], 
+                label=fit_config['label'])
         
-        # 晶格氧 (Lattice) - 蓝色
-        ax.fill_between(x_eval, bg, y_lat, alpha=0.5, color='#4A90E2', 
+        # 分量填充
+        colors = plot_config['component_colors']
+        ax.fill_between(x_eval, bg, y_lat, alpha=colors['alpha'], 
+                        color=colors['lattice'],
                         label=f'Lattice O ({popt[1]:.1f} eV)\nArea: {100-ratio:.1f}%')
         
-        # 氧空位 (Vacancy) - 橙色/红色
-        ax.fill_between(x_eval, bg, y_vac, alpha=0.5, color='#E94E77', 
+        ax.fill_between(x_eval, bg, y_vac, alpha=colors['alpha'], 
+                        color=colors['vacancy'],
                         label=f'Vacancy O ({popt[4]:.1f} eV)\nArea: {ratio:.1f}%')
         
-        ax.set_title(f"{name}\nOxygen Vacancy Ratio: {ratio:.1f}%", fontsize=12, fontweight='bold')
+        ax.set_title(f"{name}\nOxygen Vacancy Ratio: {ratio:.1f}%", 
+                    fontsize=plot_config['title_fontsize'], 
+                    fontweight=plot_config['title_fontweight'])
     else:
         ax.set_title(f"{name} (Fit Failed)")
 
-    ax.set_xlabel("Binding Energy (eV)", fontsize=10)
-    ax.set_ylabel("Normalized Intensity (a.u.)", fontsize=10)
+    # 坐标轴设置
+    ax.set_xlabel(plot_config['x_label'], fontsize=plot_config['label_fontsize'])
+    ax.set_ylabel(plot_config['y_label'], fontsize=plot_config['label_fontsize'])
+    ax.set_xlim(*plot_config['x_axis_range'])
     
-    # XPS 标准：结合能从高到低排列
-    ax.set_xlim(538, 526) 
-    ax.legend(loc='upper left', fontsize=9)
-    ax.grid(True, linestyle='--', alpha=0.3)
+    # 图例和网格
+    ax.legend(loc=plot_config['legend_location'], fontsize=plot_config['legend_fontsize'])
+    
+    grid_config = plot_config['grid']
+    ax.grid(grid_config['visible'], linestyle=grid_config['linestyle'], 
+            alpha=grid_config['alpha'])
 
-plot_final(axes[0], be_snpc, int_snpc, "SNDC (Untreated)")
-plot_final(axes[1], be_non, int_non, "SNDC (Amorphous)")
+# ==========================================
+# 5. 主程序
+# ==========================================
+def main():
+    # 从配置获取文件信息
+    input_files = FILE_CONFIG['input_files']
+    sample_names = FILE_CONFIG['sample_names']
+    
+    if len(input_files) != len(sample_names):
+        print("Error: Number of input files and sample names must match")
+        return
+    
+    # 读取数据
+    data_pairs = []
+    for filepath in input_files:
+        be_raw, int_raw = parse_vms_txt(filepath)
+        data_pairs.append((be_raw, int_raw))
+    
+    # 预处理与校准
+    calibrated_data = []
+    shifts = []
+    for be_raw, int_raw in data_pairs:
+        be_cal, int_cal, shift = preprocess_and_calibrate(be_raw, int_raw)
+        calibrated_data.append((be_cal, int_cal))
+        shifts.append(shift)
+    
+    # 打印校准结果
+    for i, (name, shift) in enumerate(zip(sample_names, shifts)):
+        print(f"校准结果: {name} 偏移 {shift:+.2f} eV")
+    
+    # 绘图
+    plot_config = PLOTTING_CONFIG
+    fig, axes = plt.subplots(1, len(input_files), 
+                            figsize=plot_config['figure_size'])
+    
+    if len(input_files) == 1:
+        axes = [axes]  # 确保单文件情况也能正确处理
+    
+    for i, (ax, (be, intensity), name) in enumerate(zip(axes, calibrated_data, sample_names)):
+        plot_spectrum(ax, be, intensity, name)
+    
+    plt.tight_layout()
+    plt.savefig(plot_config['output']['filename'], dpi=plot_config['output']['dpi'])
+    print(f"分析完成！结果已保存为: {plot_config['output']['filename']}")
 
-plt.tight_layout()
-plt.savefig("O1s_Calibrated_Final.png", dpi=300)
+if __name__ == "__main__":
+    main()
