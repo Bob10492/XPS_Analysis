@@ -3,11 +3,18 @@ import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
 from scipy.signal import savgol_filter, find_peaks
 
-# 导入配置
-from config import SPECTRUM_CONFIG, PEAK_DETECTION_CONFIG, FITTING_BOUNDS, FILE_CONFIG, PLOTTING_CONFIG
+# 导入全套配置
+from config import (
+    SPECTRUM_CONFIG, 
+    DATA_PROCESSING_CONFIG, 
+    PEAK_DETECTION_CONFIG, 
+    FITTING_PARAMS, 
+    FILE_CONFIG, 
+    PLOTTING_CONFIG
+)
 
 # ==========================================
-# 1. 核心解析模块 (保持不变)
+# 1. 核心解析模块
 # ==========================================
 def parse_vms_txt(filepath, region_name=SPECTRUM_CONFIG['region_name']):
     with open(filepath, 'r') as f:
@@ -42,7 +49,10 @@ def parse_vms_txt(filepath, region_name=SPECTRUM_CONFIG['region_name']):
     if data_start_idx == -1: return None, None
 
     raw_values = []
-    for i in range(data_start_idx + 12, len(lines)): 
+    # [Config] 使用配置的跳过行数
+    skip = DATA_PROCESSING_CONFIG['parse_skip_header']
+    
+    for i in range(data_start_idx + skip, len(lines)): 
         line = lines[i].strip()
         if not line: continue
         try:
@@ -58,9 +68,12 @@ def parse_vms_txt(filepath, region_name=SPECTRUM_CONFIG['region_name']):
     intensities = raw_values
     set_a = raw_values[0::2]
     set_b = raw_values[1::2]
+    # [Config] 使用配置的倍数阈值
+    ratio_threshold = DATA_PROCESSING_CONFIG['interleave_check_ratio']
+    
     if len(set_a) > 10:
-        if np.mean(set_a) > np.mean(set_b) * 5: intensities = set_a
-        elif np.mean(set_b) > np.mean(set_a) * 5: intensities = set_b
+        if np.mean(set_a) > np.mean(set_b) * ratio_threshold: intensities = set_a
+        elif np.mean(set_b) > np.mean(set_a) * ratio_threshold: intensities = set_b
 
     ke_axis = start_ke + np.arange(len(intensities)) * step
     be_axis = photon_energy - ke_axis
@@ -74,7 +87,11 @@ def parse_vms_txt(filepath, region_name=SPECTRUM_CONFIG['region_name']):
 def preprocess_and_calibrate(be, intensity):
     if be is None or len(be) == 0: return None, None, 0
 
-    smooth_int = savgol_filter(intensity, 11, 3)
+    # [Config] 使用配置的校准平滑窗口
+    win_len = DATA_PROCESSING_CONFIG['calibration_smooth_window']
+    poly_order = DATA_PROCESSING_CONFIG['savgol_poly_order']
+    
+    smooth_int = savgol_filter(intensity, win_len, poly_order)
 
     search_range = SPECTRUM_CONFIG['peak_search_range']
     mask = (be > search_range[0]) & (be < search_range[1])
@@ -92,24 +109,24 @@ def preprocess_and_calibrate(be, intensity):
     return be + shift, intensity, shift
 
 # ==========================================
-# 3. 核心算法：Shirley 背底计算 (修正基线锚定)
+# 3. Shirley 背底计算
 # ==========================================
-def calculate_shirley_bg(x, y, tol=1e-5, max_iters=50):
+def calculate_shirley_bg(x, y):
+    # [Config] 读取Shirley算法参数
+    anchor_win = DATA_PROCESSING_CONFIG['shirley_anchor_window']
+    max_iters = DATA_PROCESSING_CONFIG['shirley_max_iters']
+    tol = DATA_PROCESSING_CONFIG['shirley_tol']
+    
     y = np.maximum(y, 0)
     n = len(y)
     
-    # [修正] 智能锚点选择
-    # 不直接取端点值，而是在两端一定范围内寻找"局部最低点"
-    # 这样可以防止基线因为端点处于峰的半山腰而浮在空中
-    # 比如：左端找前15个点中的最小值，右端找后15个点中的最小值
-    search_width = min(20, n // 10)
+    # 智能锚点：寻找两端窗口内的最低点
+    # 确保窗口不越界
+    safe_win = min(anchor_win, n // 5)
     
-    # 低结合能端 (通常在数组左侧，如果排序是低->高)
-    I_left = np.min(y[:search_width])
-    # 高结合能端
-    I_right = np.min(y[-search_width:])
+    I_left = np.min(y[:safe_win])
+    I_right = np.min(y[-safe_win:])
     
-    # 初始化背景
     bg = np.linspace(I_left, I_right, n)
     
     for _ in range(max_iters):
@@ -120,11 +137,7 @@ def calculate_shirley_bg(x, y, tol=1e-5, max_iters=50):
         
         if total_area == 0: break
         
-        # Shirley 迭代公式
         bg_new = I_left + (I_right - I_left) * cum_area / total_area
-        
-        # 约束：背景不能高于数据点 (防止穿模)
-        # bg_new = np.minimum(bg_new, y) # 可选约束，Shirley本身通常不需要强制此约束，但加上更稳健
         
         if np.max(np.abs(bg_new - bg)) < tol:
             bg = bg_new
@@ -133,7 +146,7 @@ def calculate_shirley_bg(x, y, tol=1e-5, max_iters=50):
     return bg
 
 # ==========================================
-# 4. 动态拟合核心逻辑 (修正寻峰参数)
+# 4. 动态拟合核心逻辑
 # ==========================================
 def gaussian(x, amp, cen, wid):
     return amp * np.exp(-(x - cen)**2 / (2 * wid**2))
@@ -153,23 +166,22 @@ def fit_dynamic(be, intensity, sample_name):
     max_val = np.max(intensity)
     norm_int = intensity / max_val
     
-    # 2. 计算 Shirley 背景 (保留用于拟合)
+    # 计算 Shirley 背景
     bg_curve = calculate_shirley_bg(be, norm_int)
     
     # 计算纯峰信号
     peak_signal_for_fitting = norm_int - bg_curve
     peak_signal_for_fitting = np.maximum(peak_signal_for_fitting, 0)
     
-    # [修正] 寻峰参数优化
-    # 1. 降低平滑力度：从15降到7，保留尖锐的肩峰特征
-    norm_int_smooth = savgol_filter(norm_int, 7, 3) 
+    # [Config] 寻峰参数优化
+    # 1. 降低平滑力度：使用 peak_finding_smooth_window
+    pf_win = DATA_PROCESSING_CONFIG['peak_finding_smooth_window']
+    poly_order = DATA_PROCESSING_CONFIG['savgol_poly_order']
+    norm_int_smooth = savgol_filter(norm_int, pf_win, poly_order) 
     
-    # 2. 强制覆盖配置中的 prominence，使用更灵敏的值
-    # 对于Ce谱图，肩峰可能非常微弱，设为0.015通常能抓到shoulder
-    sensitive_prominence = 0.015
-    
+    # 2. 使用配置中的寻峰参数
     peaks, properties = find_peaks(norm_int_smooth, 
-                                   prominence=sensitive_prominence, # 使用更灵敏的阈值
+                                   prominence=PEAK_DETECTION_CONFIG['prominence'],
                                    width=PEAK_DETECTION_CONFIG['width'],
                                    distance=PEAK_DETECTION_CONFIG['distance'],
                                    height=PEAK_DETECTION_CONFIG['height'])
@@ -183,25 +195,32 @@ def fit_dynamic(be, intensity, sample_name):
     if n_peaks == 0:
         return None, 0, max_val, bg_curve
 
-    # 5. 构建初始猜测参数
+    # 构建初始参数
     p0 = []
     lb = []
     ub = []
-    drift = FITTING_BOUNDS['center_drift']
-    w_min, w_max = FITTING_BOUNDS['width_min'], FITTING_BOUNDS['width_max']
+    
+    # [Config] 读取拟合约束参数
+    drift = FITTING_PARAMS['center_drift']
+    w_min, w_max = FITTING_PARAMS['width_min'], FITTING_PARAMS['width_max']
+    init_w = FITTING_PARAMS['initial_width_guess']
+    min_amp = FITTING_PARAMS['min_amplitude_guess']
     
     for i in range(n_peaks):
-        initial_amp = max(peak_heights[i], 0.02)
-        p0.extend([initial_amp, peak_positions[i], 1.5]) 
+        initial_amp = max(peak_heights[i], min_amp)
+        p0.extend([initial_amp, peak_positions[i], init_w]) 
         
         lb.extend([0, peak_positions[i] - drift, w_min])
         ub.extend([2.0, peak_positions[i] + drift, w_max])
 
-    # 6. 执行拟合
+    # 执行拟合
     model_func = make_pure_gaussian_model(n_peaks)
     
     try:
-        popt, pcov = curve_fit(model_func, be, peak_signal_for_fitting, p0=p0, bounds=(lb, ub), maxfev=10000)
+        # [Config] 使用配置的 maxfev
+        popt, pcov = curve_fit(model_func, be, peak_signal_for_fitting, 
+                               p0=p0, bounds=(lb, ub), 
+                               maxfev=FITTING_PARAMS['solver_maxfev'])
     except RuntimeError:
         print(f"[{sample_name}] Fit failed (convergence)")
         return None, 0, max_val, bg_curve
@@ -209,7 +228,7 @@ def fit_dynamic(be, intensity, sample_name):
     return popt, n_peaks, max_val, bg_curve
 
 # ==========================================
-# 5. 绘图函数 (保持美观的填充逻辑)
+# 5. 绘图函数
 # ==========================================
 def plot_dynamic_result(ax, be, intensity, name):
     if be is None: return
@@ -219,7 +238,7 @@ def plot_dynamic_result(ax, be, intensity, name):
     plot_config = PLOTTING_CONFIG
     
     dc = plot_config['data_point']
-    ax.scatter(be, norm_int, c=dc['color'], s=dc['size'], alpha=dc['alpha'], label='Raw Data')
+    ax.scatter(be, norm_int, c=dc['color'], s=dc['size'], alpha=dc['alpha'], label=dc['label'])
     
     if popt is not None:
         x_eval = np.linspace(np.min(be), np.max(be), 500)
@@ -229,9 +248,15 @@ def plot_dynamic_result(ax, be, intensity, name):
         y_pure_peaks = model_func(x_eval, *popt)
         y_total = y_pure_peaks + bg_eval
         
-        ax.plot(x_eval, bg_eval, 'k:', alpha=0.6, linewidth=1.2, label='Shirley Background')
+        # 绘制背景
+        bg_style = plot_config['background_line']
+        ax.plot(x_eval, bg_eval, c=bg_style['color'], ls=bg_style['linestyle'], 
+                alpha=bg_style['alpha'], lw=bg_style['linewidth'], label=bg_style['label'])
+        
+        # 绘制总拟合
         fc = plot_config['fit_curve']
-        ax.plot(x_eval, y_total, c=fc['color'], ls=fc['linestyle'], lw=fc['linewidth'], label='Total Fit')
+        ax.plot(x_eval, y_total, c=fc['color'], ls=fc['linestyle'], 
+                lw=fc['linewidth'], label=fc['label'])
         
         cmap = plt.get_cmap(plot_config['cmap'])
         colors = [cmap(i) for i in np.linspace(0.2, 0.8, n_peaks)]
