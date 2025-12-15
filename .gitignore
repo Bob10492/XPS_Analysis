@@ -24,3 +24,11 @@ Thumbs.db
 
 # 忽略所有.vms.txt数据文件
 *.vms.txt
+
+# 忽略图片文件（XPS分析结果）
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.tiff
