@@ -1,95 +1,61 @@
 # ==========================================
-# XPS分析配置文件
+# XPS分析配置文件 - Ce 3d 动态寻峰版
 # ==========================================
 
 # 1. 谱区配置
 SPECTRUM_CONFIG = {
-    'region_name': 'O 1s',  # 要分析的谱区名称
-    'target_lattice_be': 529.2,  # 目标晶格氧峰位 (eV)
-    'peak_search_range': [524.0, 530.5],  # 主峰搜索范围 [min, max] (eV)
-    'photon_energy': 1486.69,  # 光子能量 (Al K-alpha源)
+    'region_name': 'Ce 3d',       
+    'target_lattice_be': 916.6,   # 校准基准：Ce4+ 的 u''' 卫星峰
+    'peak_search_range': [914.0, 919.0],  # 在此范围内寻找基准峰进行校准
+    'photon_energy': 1486.69,
 }
 
-# 2. 拟合参数配置
-FITTING_CONFIG = {
-    # 初始猜测参数 [振幅, 中心, 宽度]
-    'initial_guess': {
-        'lattice_peak': [0.8, 529.2, 0.8],
-        'vacancy_peak': [0.4, 531.5, 1.2],
-        'background': [0.1, 0]
-    },
-    # 边界约束 [[下限], [上限]]
-    'bounds': {
-        'lattice_center': [528.9, 529.5],
-        'vacancy_center': [530.5, 533.0],
-        'amplitude': [0, 2.0],
-        'width': [0.4, 3.0],
-        'background': [-1, 1]
-    }
+# 2. 动态寻峰参数 (替代了固定的 initial_guess)
+# 这些参数决定了代码“眼睛”的敏锐度
+PEAK_DETECTION_CONFIG = {
+    'prominence': 0.05,   # 峰的相对突起高度 (0-1)，越小能发现越微弱的峰
+    'width': 1.0,         # 峰的最小宽度 (数据点数)
+    'distance': 10,       # 两个峰之间的最小距离 (数据点数)，防止识别杂噪
+    'height': 0.02,       # 峰的绝对高度阈值
 }
 
-# 3. 绘图配置函数定义
+# 3. 拟合约束 (适用于所有动态发现的峰)
+FITTING_BOUNDS = {
+    'width_min': 0.5,     # 峰宽下限 (eV)
+    'width_max': 5.0,     # 峰宽上限 (eV)
+    'center_drift': 1.5   # 允许峰位在寻峰结果基础上左右移动的范围 (eV)
+}
+
+# 4. 绘图配置
 def get_plotting_config():
-    """动态生成绘图配置，包含谱区名称的文件名"""
     region_name = SPECTRUM_CONFIG['region_name']
-    filename = f"XPS_{region_name.replace(' ', '_')}_Analysis_Result.png"
+    filename = f"XPS_{region_name.replace(' ', '_')}_Dynamic_Fit.png"
     
     return {
-        # 图形尺寸
-        'figure_size': (14, 6),
-        
-        # 坐标轴设置
-        'x_axis_range': [540, 526],  # X轴范围 [max, min] (XPS标准)
+        'figure_size': (14, 7),
+        'x_axis_range': [930, 875], 
         'x_label': 'Binding Energy (eV)',
         'y_label': 'Normalized Intensity (a.u.)',
         
-        # 字体设置
+        # 标签
+        'labels': {
+            'title_metric': 'Dynamic Peak Fitting'
+        },
+
         'title_fontsize': 12,
-        'title_fontweight': 'bold',
         'label_fontsize': 10,
-        'legend_fontsize': 9,
         
-        # 数据点样式
-        'data_point': {
-            'color': '#888888',
-            'size': 15,
-            'alpha': 0.6,
-            'label': 'Calibrated Data'
-        },
+        'data_point': {'color': '#888888', 'size': 10, 'alpha': 0.4, 'label': 'Raw Data'},
+        'fit_curve': {'color': 'k', 'linestyle': '--', 'linewidth': 1.5, 'label': 'Total Fit'},
         
-        # 拟合曲线样式
-        'fit_curve': {
-            'color': 'k',
-            'linestyle': '--',
-            'linewidth': 2,
-            'label': 'Total Fit'
-        },
+        # 动态峰的颜色映射 (使用colormap)
+        'cmap': 'viridis', 
         
-        # 分量填充颜色
-        'component_colors': {
-            'lattice': '#4A90E2',  # 晶格氧 - 蓝色
-            'vacancy': '#E94E77',  # 氧空位 - 红色
-            'alpha': 0.5
-        },
-        
-        # 图例位置
         'legend_location': 'upper left',
-        
-        # 网格设置
-        'grid': {
-            'visible': True,
-            'linestyle': '--',
-            'alpha': 0.3
-        },
-        
-        # 输出设置
-        'output': {
-            'filename': filename,
-            'dpi': 300
-        }
+        'grid': {'visible': True, 'linestyle': ':', 'alpha': 0.3},
+        'output': {'filename': filename, 'dpi': 300}
     }
 
-# 4. 绘图配置实例化
 PLOTTING_CONFIG = get_plotting_config()
 
 # 5. 文件配置
