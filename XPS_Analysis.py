@@ -57,6 +57,8 @@ def parse_vms_txt(filepath, region_name=SPECTRUM_CONFIG['region_name']):
         if not line: continue
         try:
             val = float(line)
+            # [修正] 同时过滤极大值和无效的0/负值
+            if val > 1e30 or val <= 0: continue 
             raw_values.append(val)
         except ValueError:
             break
@@ -68,7 +70,6 @@ def parse_vms_txt(filepath, region_name=SPECTRUM_CONFIG['region_name']):
     intensities = raw_values
     set_a = raw_values[0::2]
     set_b = raw_values[1::2]
-    # [Config] 使用配置的倍数阈值
     ratio_threshold = DATA_PROCESSING_CONFIG['interleave_check_ratio']
     
     if len(set_a) > 10:
@@ -87,7 +88,6 @@ def parse_vms_txt(filepath, region_name=SPECTRUM_CONFIG['region_name']):
 def preprocess_and_calibrate(be, intensity):
     if be is None or len(be) == 0: return None, None, 0
 
-    # [Config] 使用配置的校准平滑窗口
     win_len = DATA_PROCESSING_CONFIG['calibration_smooth_window']
     poly_order = DATA_PROCESSING_CONFIG['savgol_poly_order']
     
@@ -112,7 +112,6 @@ def preprocess_and_calibrate(be, intensity):
 # 3. Shirley 背底计算
 # ==========================================
 def calculate_shirley_bg(x, y):
-    # [Config] 读取Shirley算法参数
     anchor_win = DATA_PROCESSING_CONFIG['shirley_anchor_window']
     max_iters = DATA_PROCESSING_CONFIG['shirley_max_iters']
     tol = DATA_PROCESSING_CONFIG['shirley_tol']
@@ -120,12 +119,11 @@ def calculate_shirley_bg(x, y):
     y = np.maximum(y, 0)
     n = len(y)
     
-    # 智能锚点：寻找两端窗口内的最低点
-    # 确保窗口不越界
     safe_win = min(anchor_win, n // 5)
     
-    I_left = np.min(y[:safe_win])
-    I_right = np.min(y[-safe_win:])
+    # [修正] 使用 np.mean 替代 np.min
+    I_left = np.mean(y[:safe_win])
+    I_right = np.mean(y[-safe_win:])
     
     bg = np.linspace(I_left, I_right, n)
     
@@ -166,20 +164,15 @@ def fit_dynamic(be, intensity, sample_name):
     max_val = np.max(intensity)
     norm_int = intensity / max_val
     
-    # 计算 Shirley 背景
     bg_curve = calculate_shirley_bg(be, norm_int)
     
-    # 计算纯峰信号
     peak_signal_for_fitting = norm_int - bg_curve
     peak_signal_for_fitting = np.maximum(peak_signal_for_fitting, 0)
     
-    # [Config] 寻峰参数优化
-    # 1. 降低平滑力度：使用 peak_finding_smooth_window
     pf_win = DATA_PROCESSING_CONFIG['peak_finding_smooth_window']
     poly_order = DATA_PROCESSING_CONFIG['savgol_poly_order']
     norm_int_smooth = savgol_filter(norm_int, pf_win, poly_order) 
     
-    # 2. 使用配置中的寻峰参数
     peaks, properties = find_peaks(norm_int_smooth, 
                                    prominence=PEAK_DETECTION_CONFIG['prominence'],
                                    width=PEAK_DETECTION_CONFIG['width'],
@@ -195,12 +188,10 @@ def fit_dynamic(be, intensity, sample_name):
     if n_peaks == 0:
         return None, 0, max_val, bg_curve
 
-    # 构建初始参数
     p0 = []
     lb = []
     ub = []
     
-    # [Config] 读取拟合约束参数
     drift = FITTING_PARAMS['center_drift']
     w_min, w_max = FITTING_PARAMS['width_min'], FITTING_PARAMS['width_max']
     init_w = FITTING_PARAMS['initial_width_guess']
@@ -213,7 +204,6 @@ def fit_dynamic(be, intensity, sample_name):
         lb.extend([0, peak_positions[i] - drift, w_min])
         ub.extend([2.0, peak_positions[i] + drift, w_max])
 
-    # 执行拟合
     model_func = make_pure_gaussian_model(n_peaks)
     
     try:
@@ -241,19 +231,19 @@ def plot_dynamic_result(ax, be, intensity, name):
     ax.scatter(be, norm_int, c=dc['color'], s=dc['size'], alpha=dc['alpha'], label=dc['label'])
     
     if popt is not None:
-        x_eval = np.linspace(np.min(be), np.max(be), 500)
-        bg_eval = np.interp(x_eval, be, bg_curve)
+        # [修正] 强制使用数据的真实范围进行绘图计算
+        x_min, x_max = np.min(be), np.max(be)
+        x_eval = np.linspace(x_min, x_max, 500)
         
+        bg_eval = np.interp(x_eval, be, bg_curve)
         model_func = make_pure_gaussian_model(n_peaks)
         y_pure_peaks = model_func(x_eval, *popt)
         y_total = y_pure_peaks + bg_eval
         
-        # 绘制背景
         bg_style = plot_config['background_line']
         ax.plot(x_eval, bg_eval, c=bg_style['color'], ls=bg_style['linestyle'], 
                 alpha=bg_style['alpha'], lw=bg_style['linewidth'], label=bg_style['label'])
         
-        # 绘制总拟合
         fc = plot_config['fit_curve']
         ax.plot(x_eval, y_total, c=fc['color'], ls=fc['linestyle'], 
                 lw=fc['linewidth'], label=fc['label'])
@@ -276,8 +266,36 @@ def plot_dynamic_result(ax, be, intensity, name):
 
     ax.set_xlabel(plot_config['x_label'])
     ax.set_ylabel(plot_config['y_label'])
-    ax.set_xlim(*plot_config['x_axis_range'])
-    ax.legend(loc='best', fontsize=8, ncol=2) 
+    
+    # 智能量程逻辑
+    valid_data = be[(be > 0) & (be < 1400)]
+    if len(valid_data) > 0:
+        data_max, data_min = np.max(valid_data), np.min(valid_data)
+    else:
+        data_max, data_min = np.max(be), np.min(be)
+        
+    config_range = plot_config.get('x_axis_range')
+    
+    use_auto_range = False
+    if config_range is None:
+        use_auto_range = True
+    else:
+        cfg_max, cfg_min = config_range
+        # [优化] 如果配置范围有部分重合，也尽量使用配置范围，除非完全不搭界
+        if (cfg_min > data_max) or (cfg_max < data_min):
+            print(f"警告：配置文件中的范围 {config_range} 内无数据！(实际数据在 {data_min:.1f}-{data_max:.1f} eV)")
+            print(">>> 已自动切换为全谱显示模式 <<<")
+            use_auto_range = True
+    
+    if use_auto_range:
+        margin = 2.0
+        ax.set_xlim(data_max + margin, data_min - margin)
+    else:
+        ax.set_xlim(*config_range)
+        
+    # [修正] 强制使用 Config 中的位置
+    ax.legend(loc=plot_config['legend_location'], fontsize=8, ncol=2) 
+    
     gc = plot_config['grid']
     ax.grid(gc['visible'], ls=gc['linestyle'], alpha=gc['alpha'])
 
@@ -295,7 +313,9 @@ def main():
         be_raw, int_raw = parse_vms_txt(filepath)
         be_cal, int_cal, shift = preprocess_and_calibrate(be_raw, int_raw)
         
-        print(f"Processing {name}... Calibration Shift: {shift:.2f} eV")
+        if len(be_cal) > 0:
+            print(f"[{name}] 数据范围: {np.max(be_cal):.1f} eV -> {np.min(be_cal):.1f} eV (校准偏移: {shift:+.2f} eV)")
+        
         plot_dynamic_result(axes[i], be_cal, int_cal, name)
     
     plt.tight_layout()
