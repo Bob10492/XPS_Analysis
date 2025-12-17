@@ -49,7 +49,6 @@ def parse_vms_txt(filepath, region_name=SPECTRUM_CONFIG['region_name']):
     if data_start_idx == -1: return None, None
 
     raw_values = []
-    # [Config] 使用配置的跳过行数
     skip = DATA_PROCESSING_CONFIG['parse_skip_header']
     
     for i in range(data_start_idx + skip, len(lines)): 
@@ -57,7 +56,6 @@ def parse_vms_txt(filepath, region_name=SPECTRUM_CONFIG['region_name']):
         if not line: continue
         try:
             val = float(line)
-            # [修正] 同时过滤极大值和无效的0/负值
             if val > 1e30 or val <= 0: continue 
             raw_values.append(val)
         except ValueError:
@@ -66,7 +64,6 @@ def parse_vms_txt(filepath, region_name=SPECTRUM_CONFIG['region_name']):
     raw_values = np.array(raw_values)
     if len(raw_values) == 0: return None, None
 
-    # 去除交错数据
     intensities = raw_values
     set_a = raw_values[0::2]
     set_b = raw_values[1::2]
@@ -108,6 +105,15 @@ def preprocess_and_calibrate(be, intensity):
 
     return be + shift, intensity, shift
 
+# [新增] 裁剪 ROI 函数
+def apply_roi(be, intensity):
+    roi = SPECTRUM_CONFIG.get('fitting_roi')
+    if roi:
+        mask = (be >= roi[0]) & (be <= roi[1])
+        if np.sum(mask) > 10: # 确保裁剪后还有足够数据
+            return be[mask], intensity[mask]
+    return be, intensity
+
 # ==========================================
 # 3. Shirley 背底计算
 # ==========================================
@@ -121,7 +127,6 @@ def calculate_shirley_bg(x, y):
     
     safe_win = min(anchor_win, n // 5)
     
-    # [修正] 使用 np.mean 替代 np.min
     I_left = np.mean(y[:safe_win])
     I_right = np.mean(y[-safe_win:])
     
@@ -207,7 +212,6 @@ def fit_dynamic(be, intensity, sample_name):
     model_func = make_pure_gaussian_model(n_peaks)
     
     try:
-        # [Config] 使用配置的 maxfev
         popt, pcov = curve_fit(model_func, be, peak_signal_for_fitting, 
                                p0=p0, bounds=(lb, ub), 
                                maxfev=FITTING_PARAMS['solver_maxfev'])
@@ -223,19 +227,24 @@ def fit_dynamic(be, intensity, sample_name):
 def plot_dynamic_result(ax, be, intensity, name):
     if be is None: return
 
-    popt, n_peaks, max_val, bg_curve = fit_dynamic(be, intensity, name)
-    norm_int = intensity / max_val
+    # [关键修改] 在拟合前应用 ROI 裁剪
+    # 这样 Shirley 算法和拟合只会看到感兴趣的区域，不会被远端数据干扰
+    be_roi, int_roi = apply_roi(be, intensity)
+    
+    popt, n_peaks, max_val, bg_curve = fit_dynamic(be_roi, int_roi, name)
+    norm_int = int_roi / max_val
     plot_config = PLOTTING_CONFIG
     
     dc = plot_config['data_point']
-    ax.scatter(be, norm_int, c=dc['color'], s=dc['size'], alpha=dc['alpha'], label=dc['label'])
+    ax.scatter(be_roi, norm_int, c=dc['color'], s=dc['size'], alpha=dc['alpha'], label=dc['label'])
+    
+    title_text = f"{name}"
     
     if popt is not None:
-        # [修正] 强制使用数据的真实范围进行绘图计算
-        x_min, x_max = np.min(be), np.max(be)
+        x_min, x_max = np.min(be_roi), np.max(be_roi)
         x_eval = np.linspace(x_min, x_max, 500)
         
-        bg_eval = np.interp(x_eval, be, bg_curve)
+        bg_eval = np.interp(x_eval, be_roi, bg_curve)
         model_func = make_pure_gaussian_model(n_peaks)
         y_pure_peaks = model_func(x_eval, *popt)
         y_total = y_pure_peaks + bg_eval
@@ -251,51 +260,55 @@ def plot_dynamic_result(ax, be, intensity, name):
         cmap = plt.get_cmap(plot_config['cmap'])
         colors = [cmap(i) for i in np.linspace(0.2, 0.8, n_peaks)]
         
+        # [新增] 计算面积占比
+        peaks_info = [] # 存储 (center, area)
         for i in range(n_peaks):
             amp = popt[0 + i*3]
             cen = popt[1 + i*3]
             wid = popt[2 + i*3]
+            area = amp * wid * np.sqrt(2 * np.pi)
+            peaks_info.append({'id': i, 'center': cen, 'area': area, 'params': (amp, cen, wid)})
+        
+        # 按结合能从小到大排序 (Lattice ~529, Vacancy ~531)
+        peaks_info.sort(key=lambda x: x['center'])
+        
+        total_area = sum(p['area'] for p in peaks_info)
+        
+        # 绘制填充并标记
+        for i, info in enumerate(peaks_info):
+            amp, cen, wid = info['params']
             y_peak_total = gaussian(x_eval, amp, cen, wid) + bg_eval
-            ax.fill_between(x_eval, bg_eval, y_peak_total, alpha=0.4, color=colors[i],
-                            label=f'Peak {i+1} ({cen:.1f} eV)')
             
-        ax.set_title(f"{name}\nDetected Peaks: {n_peaks}", 
-                    fontsize=plot_config['title_fontsize'], fontweight='bold')
+            # 识别成分 (仅针对 O 1s)
+            label = f'Peak {info["id"]+1} ({cen:.1f} eV)'
+            if SPECTRUM_CONFIG['region_name'] == 'O 1s' and n_peaks >= 2:
+                ratio = (info['area'] / total_area) * 100
+                if i == 0: # 低结合能 -> 晶格氧
+                    label = f'Lattice O ({cen:.1f} eV)'
+                elif i == 1: # 高结合能 -> 氧空位
+                    label = f'Vacancy O ({cen:.1f} eV)'
+                    # 更新标题
+                    title_text += f"\nVacancy Ratio: {ratio:.1f}%"
+            
+            ax.fill_between(x_eval, bg_eval, y_peak_total, alpha=0.4, color=colors[i], label=label)
+            
+        ax.set_title(title_text, fontsize=plot_config['title_fontsize'], fontweight='bold')
     else:
         ax.set_title(f"{name} (No Peaks Detected)")
 
     ax.set_xlabel(plot_config['x_label'])
     ax.set_ylabel(plot_config['y_label'])
     
-    # 智能量程逻辑
-    valid_data = be[(be > 0) & (be < 1400)]
-    if len(valid_data) > 0:
-        data_max, data_min = np.max(valid_data), np.min(valid_data)
-    else:
-        data_max, data_min = np.max(be), np.min(be)
-        
+    # 智能量程逻辑 (使用 ROI 数据)
     config_range = plot_config.get('x_axis_range')
-    
-    use_auto_range = False
     if config_range is None:
-        use_auto_range = True
-    else:
-        cfg_max, cfg_min = config_range
-        # [优化] 如果配置范围有部分重合，也尽量使用配置范围，除非完全不搭界
-        if (cfg_min > data_max) or (cfg_max < data_min):
-            print(f"警告：配置文件中的范围 {config_range} 内无数据！(实际数据在 {data_min:.1f}-{data_max:.1f} eV)")
-            print(">>> 已自动切换为全谱显示模式 <<<")
-            use_auto_range = True
-    
-    if use_auto_range:
-        margin = 2.0
+        data_max, data_min = np.max(be_roi), np.min(be_roi)
+        margin = 1.0 # ROI模式下边距可以小一点
         ax.set_xlim(data_max + margin, data_min - margin)
     else:
         ax.set_xlim(*config_range)
         
-    # [修正] 强制使用 Config 中的位置
-    ax.legend(loc=plot_config['legend_location'], fontsize=8, ncol=2) 
-    
+    ax.legend(loc=plot_config['legend_location'], fontsize=8, ncol=1) 
     gc = plot_config['grid']
     ax.grid(gc['visible'], ls=gc['linestyle'], alpha=gc['alpha'])
 
