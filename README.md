@@ -123,12 +123,12 @@ Ce 3d 复杂谱图分析
 
 能够准确识别 Ce 3d 的 6-10 个多重分裂峰，并完美贴合数据点。
 (此处可插入你生成的 Ce 3d 图片)
-
+![alt text](XPS_Ce_3d_Analysis_Result.png)
 O 1s 氧空位分析
 
 清晰区分晶格氧 (Lattice O) 与氧空位 (Vacancy O)，并自动计算面积占比。
 (此处可插入你生成的 O 1s 图片)
-
+![alt text](XPS_O_1s_Analysis_Result.png)
 📝 License
 
 本项目遵循 MIT 开源协议。欢迎科研工作者使用、修改和分发。引用请注明出处。
