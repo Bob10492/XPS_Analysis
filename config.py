@@ -104,11 +104,12 @@ PLOTTING_CONFIG = get_plotting_config()
 # 6. 文件输入配置
 FILE_CONFIG = {
     'input_files': [
-        'zhangshuning-SNPC.vms.txt',
+        'ZSN.vms.txt'
         'zhangshuning-SNPC-noncrystl.vms.txt'
     ],
     'sample_names': [
         'SNDC (Untreated)',
         'SNDC (Amorphous)'
+        
     ]
 }
