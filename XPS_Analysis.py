@@ -105,12 +105,11 @@ def preprocess_and_calibrate(be, intensity):
 
     return be + shift, intensity, shift
 
-# [新增] 裁剪 ROI 函数
 def apply_roi(be, intensity):
     roi = SPECTRUM_CONFIG.get('fitting_roi')
     if roi:
         mask = (be >= roi[0]) & (be <= roi[1])
-        if np.sum(mask) > 10: # 确保裁剪后还有足够数据
+        if np.sum(mask) > 10: 
             return be[mask], intensity[mask]
     return be, intensity
 
@@ -126,9 +125,17 @@ def calculate_shirley_bg(x, y):
     n = len(y)
     
     safe_win = min(anchor_win, n // 5)
+    if safe_win < 1: safe_win = 1
     
-    I_left = np.mean(y[:safe_win])
-    I_right = np.mean(y[-safe_win:])
+    def get_low_anchor(data_slice):
+        sorted_slice = np.sort(data_slice)
+        n_slice = len(sorted_slice)
+        if n_slice == 0: return 0
+        cutoff = max(1, n_slice // 2) 
+        return np.mean(sorted_slice[:cutoff])
+
+    I_left = get_low_anchor(y[:safe_win])
+    I_right = get_low_anchor(y[-safe_win:])
     
     bg = np.linspace(I_left, I_right, n)
     
@@ -149,14 +156,18 @@ def calculate_shirley_bg(x, y):
     return bg
 
 # ==========================================
-# 4. 动态拟合核心逻辑
+# 4. 动态拟合核心逻辑 (回归高斯 + 加权拟合)
 # ==========================================
+
+# [回归] 纯高斯函数
 def gaussian(x, amp, cen, wid):
     return amp * np.exp(-(x - cen)**2 / (2 * wid**2))
 
+# [回归] 纯高斯模型构建
 def make_pure_gaussian_model(n_peaks):
     def model(x, *params):
         y = np.zeros_like(x)
+        # 每个峰3个参数: Amp, Cen, Wid
         for i in range(n_peaks):
             a = params[0 + i*3]
             c = params[1 + i*3]
@@ -204,16 +215,32 @@ def fit_dynamic(be, intensity, sample_name):
     
     for i in range(n_peaks):
         initial_amp = max(peak_heights[i], min_amp)
+        # [回归] 初始参数: Amp, Cen, Wid
         p0.extend([initial_amp, peak_positions[i], init_w]) 
         
+        # [回归] 边界约束
         lb.extend([0, peak_positions[i] - drift, w_min])
         ub.extend([2.0, peak_positions[i] + drift, w_max])
 
     model_func = make_pure_gaussian_model(n_peaks)
     
+    # [核心新增] 计算拟合权重 (Weights)
+    # 我们希望拟合器优先照顾峰顶（高强度区域），其次是峰底。
+    # 策略：权重 = 1 / 误差。我们假设误差与强度成反比（或者直接用强度作为权重）。
+    # 这里我们使用 sigma = 1 / (signal + epsilon)，这样高强度的点 sigma 小，权重(1/sigma^2)大。
+    # 为了避免除以0，加一个极小值 epsilon。
+    
+    # 简单的权重方案：关注高信号区域
+    # 使用 1/sqrt(signal) 是泊松分布的标准权重，但为了强制贴合峰顶，我们可以给峰顶更极端的权重。
+    # 这里我们使用 sigma = 1 / (peak_signal_for_fitting + 0.01)
+    
+    weights = 1.0 / (peak_signal_for_fitting + 0.05) # 0.05 是平滑因子，防止背景处权重过大
+    
     try:
         popt, pcov = curve_fit(model_func, be, peak_signal_for_fitting, 
                                p0=p0, bounds=(lb, ub), 
+                               sigma=weights, # [应用权重]
+                               absolute_sigma=False,
                                maxfev=FITTING_PARAMS['solver_maxfev'])
     except RuntimeError:
         print(f"[{sample_name}] Fit failed (convergence)")
@@ -222,13 +249,11 @@ def fit_dynamic(be, intensity, sample_name):
     return popt, n_peaks, max_val, bg_curve
 
 # ==========================================
-# 5. 绘图函数
+# 5. 绘图函数 (回归高斯)
 # ==========================================
 def plot_dynamic_result(ax, be, intensity, name):
     if be is None: return
 
-    # [关键修改] 在拟合前应用 ROI 裁剪
-    # 这样 Shirley 算法和拟合只会看到感兴趣的区域，不会被远端数据干扰
     be_roi, int_roi = apply_roi(be, intensity)
     
     popt, n_peaks, max_val, bg_curve = fit_dynamic(be_roi, int_roi, name)
@@ -260,37 +285,31 @@ def plot_dynamic_result(ax, be, intensity, name):
         cmap = plt.get_cmap(plot_config['cmap'])
         colors = [cmap(i) for i in np.linspace(0.2, 0.8, n_peaks)]
         
-        # [新增] 计算面积占比
-        peaks_info = [] # 存储 (center, area)
+        peak_areas = []
+        for i in range(n_peaks):
+            amp = popt[0 + i*3]
+            wid = popt[2 + i*3]
+            # Gaussian Area
+            area = amp * wid * np.sqrt(2 * np.pi)
+            peak_areas.append(area)
+            
+        total_area = sum(peak_areas)
+        
         for i in range(n_peaks):
             amp = popt[0 + i*3]
             cen = popt[1 + i*3]
             wid = popt[2 + i*3]
-            area = amp * wid * np.sqrt(2 * np.pi)
-            peaks_info.append({'id': i, 'center': cen, 'area': area, 'params': (amp, cen, wid)})
-        
-        # 按结合能从小到大排序 (Lattice ~529, Vacancy ~531)
-        peaks_info.sort(key=lambda x: x['center'])
-        
-        total_area = sum(p['area'] for p in peaks_info)
-        
-        # 绘制填充并标记
-        for i, info in enumerate(peaks_info):
-            amp, cen, wid = info['params']
+            
             y_peak_total = gaussian(x_eval, amp, cen, wid) + bg_eval
             
-            # 识别成分 (仅针对 O 1s)
-            label = f'Peak {info["id"]+1} ({cen:.1f} eV)'
-            if SPECTRUM_CONFIG['region_name'] == 'O 1s' and n_peaks >= 2:
-                ratio = (info['area'] / total_area) * 100
-                if i == 0: # 低结合能 -> 晶格氧
-                    label = f'Lattice O ({cen:.1f} eV)'
-                elif i == 1: # 高结合能 -> 氧空位
-                    label = f'Vacancy O ({cen:.1f} eV)'
-                    # 更新标题
-                    title_text += f"\nVacancy Ratio: {ratio:.1f}%"
+            if total_area > 0:
+                ratio = (peak_areas[i] / total_area) * 100
+            else:
+                ratio = 0
             
-            ax.fill_between(x_eval, bg_eval, y_peak_total, alpha=0.4, color=colors[i], label=label)
+            label_text = f'Peak {i+1} ({cen:.1f} eV)\nRatio: {ratio:.1f}%'
+            
+            ax.fill_between(x_eval, bg_eval, y_peak_total, alpha=0.4, color=colors[i], label=label_text)
             
         ax.set_title(title_text, fontsize=plot_config['title_fontsize'], fontweight='bold')
     else:
@@ -299,11 +318,10 @@ def plot_dynamic_result(ax, be, intensity, name):
     ax.set_xlabel(plot_config['x_label'])
     ax.set_ylabel(plot_config['y_label'])
     
-    # 智能量程逻辑 (使用 ROI 数据)
     config_range = plot_config.get('x_axis_range')
     if config_range is None:
         data_max, data_min = np.max(be_roi), np.min(be_roi)
-        margin = 1.0 # ROI模式下边距可以小一点
+        margin = 1.0 
         ax.set_xlim(data_max + margin, data_min - margin)
     else:
         ax.set_xlim(*config_range)
