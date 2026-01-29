@@ -45,11 +45,11 @@ PEAK_DETECTION_CONFIG = {
 # 4. 拟合模型参数
 FITTING_PARAMS = {
     'initial_width_guess': 1.2,   
-    'min_amplitude_guess': 0.02,      
+    'min_amplitude_guess': 0.04,      
     
-    'width_min': 0.3,     
-    'width_max': 10.0,     # 放宽上限，适应可能变宽的缺陷峰
-    'center_drift': 3.0,  # 允许较大的漂移以适应不完美的校准
+    'width_min': 0.1,     
+    'width_max': 6.0,     # 放宽上限，适应可能变宽的缺陷峰
+    'center_drift': 2.0,  # 允许较大的漂移以适应不完美的校准
     
     'solver_maxfev': 10000 
 }
@@ -66,7 +66,7 @@ def get_plotting_config():
         try: os.makedirs(output_dir)
         except: output_dir = "."
 
-    base_filename = f"XPS_{region_name.replace(' ', '_')}_Analysis_Result_900_q.png"
+    base_filename = f"XPS_{region_name.replace(' ', '_')}_Analysis_Result_900_还原.png"
     full_path = os.path.join(output_dir, base_filename)
     
     return {
@@ -98,7 +98,7 @@ FILE_CONFIG = {
     # 在这里填入你的新 txt 文件名
     # 如果只有一个文件，列表中只写一个即可
     'input_files': [
-        'ZSN-500.txt' 
+        'ZSN.vms-2_Sample2.vms.txt' 
     ],
     
     # 这里填入对应的样品名称，会显示在图表标题上
