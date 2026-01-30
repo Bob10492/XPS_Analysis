@@ -156,35 +156,19 @@ def calculate_shirley_bg(x, y):
     return bg
 
 # ==========================================
-# 4. 动态拟合核心逻辑 (升级为 Pseudo-Voigt)
+# 4. 动态拟合核心逻辑 (Pseudo-Voigt + 可配置Eta)
 # ==========================================
 
-# [关键修改] Pseudo-Voigt 函数
-# x: 能量轴
-# amp: 振幅
-# cen: 中心位置
-# wid: 宽度参数 (注意：这里直接关联FWHM会更直观)
-# eta: 形状因子 (0 = Gaussian, 1 = Lorentzian)
 def pseudo_voigt(x, amp, cen, wid, eta):
-    # Gaussian component (FWHM = 2*sqrt(ln2)*wid_g, here wid is sigma-like)
-    # 为了统一控制，我们重新定义 wid 为 HWHM (Half Width Half Max) 或者 FWHM 相关的量
-    # 这里沿用常见定义: wid 近似为 FWHM
-    
-    # Gaussian FWHM = wid -> sigma = wid / 2.3548
+    # wid 在这里对应 FWHM
     sigma = wid / 2.35482
     g = np.exp(-((x - cen)**2) / (2 * sigma**2))
-    
-    # Lorentzian FWHM = wid -> gamma = wid / 2
-    # L = 1 / (1 + ((x-c)/gamma)^2)
     l = 1 / (1 + ((x - cen) / (wid / 2))**2)
-    
-    # Linear Combination
     return amp * (eta * l + (1 - eta) * g)
 
 def make_pseudo_voigt_model(n_peaks):
     def model(x, *params):
         y = np.zeros_like(x)
-        # 每个峰4个参数: Amp, Cen, Wid, Eta
         for i in range(n_peaks):
             a = params[0 + i*4]
             c = params[1 + i*4]
@@ -199,7 +183,6 @@ def fit_dynamic(be, intensity, sample_name):
     norm_int = intensity / max_val
     
     bg_curve = calculate_shirley_bg(be, norm_int)
-    
     peak_signal_for_fitting = norm_int - bg_curve
     peak_signal_for_fitting = np.maximum(peak_signal_for_fitting, 0)
     
@@ -217,8 +200,6 @@ def fit_dynamic(be, intensity, sample_name):
     n_peaks = len(peaks)
     peak_positions = be[peaks]
     peak_heights = peak_signal_for_fitting[peaks]
-    
-    # 智能宽度估算
     measured_widths_points = properties['widths']
     
     print(f"[{sample_name}] 检测到 {n_peaks} 个峰，位置(eV): {np.round(peak_positions, 1)}")
@@ -234,6 +215,12 @@ def fit_dynamic(be, intensity, sample_name):
     w_min, w_max = FITTING_PARAMS['width_min'], FITTING_PARAMS['width_max']
     min_amp = FITTING_PARAMS['min_amplitude_guess']
     
+    # [新增] 读取配置中的 Eta 参数
+    # 如果 config.py 里没写，给默认值
+    init_eta = FITTING_PARAMS.get('initial_eta', 0.5)
+    min_eta = FITTING_PARAMS.get('eta_min', 0.0)
+    max_eta = FITTING_PARAMS.get('eta_max', 1.0)
+    
     if len(be) > 1:
         step_eV = abs(be[0] - be[1])
     else:
@@ -241,32 +228,22 @@ def fit_dynamic(be, intensity, sample_name):
 
     for i in range(n_peaks):
         initial_amp = max(peak_heights[i], min_amp)
-        
-        # 宽度转换：find_peaks width 是 FWHM
-        # 我们的 pseudo_voigt 函数直接接受 FWHM 作为 wid 参数
         fwhm_eV = measured_widths_points[i] * step_eV
-        
-        # [修改] 激进的初始宽度策略
-        # 强制让初始猜测稍微"瘦"一点 (0.8倍)，逼迫算法去贴合尖顶
-        this_init_w = np.clip(fwhm_eV * 0.8, 0.2, w_max * 0.8)
+        this_init_w = np.clip(fwhm_eV * 0.6, 0.2, w_max * 0.8)
 
-        # [修改] 增加 eta 参数，初始设为 0.8 (偏向 Lorentzian，更尖锐)
-        p0.extend([initial_amp, peak_positions[i], this_init_w, 0.8]) 
+        # [应用] 使用配置的 Eta
+        p0.extend([initial_amp, peak_positions[i], this_init_w, init_eta]) 
         
-        # [修改] 增加 eta 的边界 [0, 1]
-        lb.extend([0, peak_positions[i] - drift, w_min, 0.0])
-        ub.extend([2.0, peak_positions[i] + drift, w_max, 1.0])
+        # [应用] 使用配置的 Eta 边界
+        lb.extend([0, peak_positions[i] - drift, w_min, min_eta])
+        ub.extend([2.0, peak_positions[i] + drift, w_max, max_eta])
 
     model_func = make_pseudo_voigt_model(n_peaks)
     
-    # [修改] 激进的权重策略
-    # 使用平方加权，极度放大高信号区域的权重
-    # weights = signal^2
-    weights = (peak_signal_for_fitting + 1e-5)**2
-    # 归一化权重以防数值过大
-    weights = weights / np.max(weights)
-    # 取倒数作为 sigma (sigma ~ 1/weight)
-    sigma_weights = 1.0 / (weights + 1e-5)
+    # 使用平方加权，极度放大高信号区域的重要性
+    signal_strength = peak_signal_for_fitting + 1e-5
+    signal_strength = signal_strength / np.max(signal_strength)
+    sigma_weights = 1.0 / (signal_strength**2 + 1e-5)
 
     try:
         popt, pcov = curve_fit(model_func, be, peak_signal_for_fitting, 
@@ -290,7 +267,7 @@ def fit_dynamic(be, intensity, sample_name):
     return popt, n_peaks, max_val, bg_curve
 
 # ==========================================
-# 5. 绘图函数 (适配 Pseudo-Voigt)
+# 5. 绘图函数
 # ==========================================
 def plot_dynamic_result(ax, be, intensity, name):
     if be is None: return
@@ -331,12 +308,9 @@ def plot_dynamic_result(ax, be, intensity, name):
             amp = popt[0 + i*4]
             wid = popt[2 + i*4]
             eta = popt[3 + i*4]
-            # Pseudo-Voigt Area Approximation
-            # Gaussian Area (normalized height 1, FWHM=w) = w * 1.064
-            # Lorentzian Area (normalized height 1, FWHM=w) = w * 1.571
-            # Total Area = Amp * (Eta * Area_L + (1-Eta) * Area_G)
-            area_g = wid * 1.06447 # 1.06447 = 0.5 * sqrt(pi/ln2) * sqrt(pi) ... approx
-            area_l = wid * 1.5708  # pi/2
+            # Area approximation
+            area_g = wid * 1.06447
+            area_l = wid * 1.5708
             area = amp * (eta * area_l + (1 - eta) * area_g)
             peak_areas.append(area)
             
