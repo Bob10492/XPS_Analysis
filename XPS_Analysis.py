@@ -74,7 +74,7 @@ try:
     )
 except ImportError:
     # 兼容性后备
-    from config_o1s import (
+    from config_ce import (
         SPECTRUM_CONFIG, 
         CALIBRATION_CONFIG,
         DATA_PROCESSING_CONFIG, 
@@ -421,6 +421,7 @@ def plot_result(ax, be, intensity, sample_name, filename, shift):
             y_sub = pseudo_voigt(x_smooth, a, c, w, e) + bg_smooth
             ratio = (areas[i]/total_area)*100 if total_area>0 else 0
             
+            # [定制] 标签: 数字/单位(Times) + 中文(SimSun)
             label = f'{c:.1f} eV (占比: {ratio:.1f}%)'
             ax.fill_between(x_smooth, bg_smooth, y_sub, color=colors[i], alpha=0.4, label=label)
             
@@ -433,7 +434,10 @@ def plot_result(ax, be, intensity, sample_name, filename, shift):
     
     if pc['x_axis_range']: ax.set_xlim(pc['x_axis_range'])
     
-    ax.legend(loc='upper left', fontsize=9)
+    # [修改] 使用配置文件中的位置，如果未定义则默认为 'upper left'
+    # 注意：这里增加了 fontsize 参数，保持图例字体合适
+    loc = pc.get('legend_location', 'upper left')
+    ax.legend(loc=loc, fontsize=9)
     ax.grid(**pc['grid'])
 
 # ==========================================
