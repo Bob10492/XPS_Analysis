@@ -22,14 +22,22 @@ DATA_PROCESSING_CONFIG = {
     'interleave_check_ratio': 5,
     'savgol_poly_order': 3,
     'calibration_smooth_window': 11,
-    'peak_finding_smooth_window': 7,
-    'shirley_anchor_window': 5,
-    'shirley_max_iters': 50,
-    'shirley_tol': 1e-5
+    'peak_finding_smooth_window': 20,
+
+    # AsLS 基线参数
+    'baseline_lam': 1e6,
+    'baseline_p': 0.001,
+    'baseline_niter': 30,
+}
+
+MANUAL_PEAK_CONFIG = {
+    'enabled': False,
+    'manual_centers': [],
+    'merge_tolerance': 0.6,
 }
 
 PEAK_DETECTION_CONFIG = {
-    'prominence': 0.012,
+    'prominence': 0.010,
     'width': 1.0,
     'distance': 1.5,
     'height': 0.02,
@@ -57,7 +65,7 @@ def get_plotting_config():
         except Exception:
             output_dir = "."
 
-    base_filename = f"XPS_{region_name.replace(' ', '_')}_SNDC_Analysis.png"
+    base_filename = f"XPS_{region_name.replace(' ', '_')}_SNDC_Analysis_7.png"
     full_path = os.path.join(output_dir, base_filename)
 
     return {
@@ -107,7 +115,7 @@ def get_plotting_config():
         'show_peak_ratio_text': True,
         'peak_ratio_fontsize': 11,
 
-        'legend_location': 'upper left',
+        'legend_location': 'upper right',
         'legend_fontsize': 7,
         'legend_fontweight': 'bold',
         'legend_handlelength': 1.5,
@@ -131,7 +139,7 @@ PLOTTING_CONFIG = get_plotting_config()
 
 FILE_CONFIG = {
     'input_files': [
-        'zhangshuning-SNPC-noncrystl.vms.txt'
+        'ZSN-700.txt'
     ],
     'sample_names': [
         'SNDC-NonCrystl-Ce3d'

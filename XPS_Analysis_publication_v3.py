@@ -3,6 +3,7 @@ import matplotlib.pyplot as plt
 import matplotlib.font_manager as fm
 import matplotlib.patheffects as pe
 import os
+import re
 from scipy.optimize import curve_fit
 from scipy.signal import savgol_filter, find_peaks
 
@@ -67,10 +68,12 @@ from config_O1s import (
     SPECTRUM_CONFIG,
     CALIBRATION_CONFIG,
     DATA_PROCESSING_CONFIG,
+    MANUAL_PEAK_CONFIG,
     PEAK_DETECTION_CONFIG,
     FITTING_PARAMS,
     FILE_CONFIG,
     PLOTTING_CONFIG,
+    # MANUAL_PEAK_CONFIG,
 )
 
 
@@ -285,32 +288,27 @@ def apply_roi(be, intensity):
 # ==========================================
 # 4. Shirley 背底算法
 # ==========================================
+from scipy import sparse
+from scipy.sparse.linalg import spsolve
+
 def calculate_shirley_bg(x, y):
-    anchor_win = DATA_PROCESSING_CONFIG['shirley_anchor_window']
-    max_iters = DATA_PROCESSING_CONFIG['shirley_max_iters']
-    tol = DATA_PROCESSING_CONFIG['shirley_tol']
+    lam = DATA_PROCESSING_CONFIG['baseline_lam']
+    p = DATA_PROCESSING_CONFIG['baseline_p']
+    niter = DATA_PROCESSING_CONFIG['baseline_niter']
 
-    y = np.maximum(y, 0)
+    y = np.asarray(y, dtype=float)
     n = len(y)
-    safe_win = max(1, min(anchor_win, n // 5))
 
-    I_left = np.mean(y[:safe_win])
-    I_right = np.mean(y[-safe_win:])
-    bg = np.linspace(I_left, I_right, n)
+    D = sparse.diags([1, -2, 1], [0, 1, 2], shape=(n - 2, n), format='csc')
+    w = np.ones(n)
 
-    for _ in range(max_iters):
-        diff = y - bg
-        diff = np.maximum(diff, 0)
-        cum_area = np.cumsum(diff)
-        total_area = cum_area[-1]
-        if total_area == 0:
-            break
-        bg_new = I_left + (I_right - I_left) * cum_area / total_area
-        if np.max(np.abs(bg_new - bg)) < tol:
-            bg = bg_new
-            break
-        bg = bg_new
-    return bg
+    for _ in range(niter):
+        W = sparse.spdiags(w, 0, n, n, format='csc')
+        Z = W + lam * (D.T @ D)
+        z = spsolve(Z, w * y)
+        w = p * (y > z) + (1 - p) * (y <= z)
+
+    return z
 
 # ==========================================
 # 5. 动态拟合核心
@@ -351,7 +349,29 @@ def fit_spectrum(be, intensity, sample_name):
             height=PEAK_DETECTION_CONFIG['height']
         )
     except Exception:
-        peaks = []
+        peaks = np.array([], dtype=int)
+
+    # ===== 手动补峰 =====
+    if MANUAL_PEAK_CONFIG.get('enabled', False):
+        manual_centers = MANUAL_PEAK_CONFIG.get('manual_centers', [])
+        merge_tol = MANUAL_PEAK_CONFIG.get('merge_tolerance', 0.6)
+
+        peak_pos_auto = be[peaks] if len(peaks) > 0 else np.array([])
+
+        for cen in manual_centers:
+            # 如果自动峰里已经有靠近这个位置的峰，就不重复补
+            if len(peak_pos_auto) > 0 and np.any(np.abs(peak_pos_auto - cen) <= merge_tol):
+                continue
+
+            # 找到最接近手动峰位的那个数据点索引
+            idx = np.argmin(np.abs(be - cen))
+            peaks = np.append(peaks, idx)
+
+    # 去重 + 按结合能排序
+    peaks = np.unique(peaks)
+    peak_pos = be[peaks]
+    sort_idx = np.argsort(peak_pos)[::-1]   # 如果你想按从大到小 eV 排
+    peaks = peaks[sort_idx]
 
     n_peaks = len(peaks)
     if n_peaks == 0:
@@ -359,7 +379,11 @@ def fit_spectrum(be, intensity, sample_name):
 
     peak_pos = be[peaks]
     peak_h = peak_signal[peaks]
-    print(f"  [{sample_name}] 检测到 {n_peaks} 个峰: {np.round(peak_pos, 1)} eV")
+
+    # 避免手动补峰位置处信号太小，导致初始幅值为 0
+    peak_h = np.maximum(peak_h, FITTING_PARAMS['min_amplitude_guess'])
+
+    print(f"  [{sample_name}] 检测到 {n_peaks} 个峰: {np.round(peak_pos, 2)} eV")
 
     p0, lb, ub = [], [], []
     drift = FITTING_PARAMS['center_drift']
@@ -371,8 +395,8 @@ def fit_spectrum(be, intensity, sample_name):
         ub.extend([2.0, peak_pos[i] + drift, w_max, FITTING_PARAMS['eta_max']])
 
     model = make_model(n_peaks)
-    weights = 1.0 / (peak_signal ** 2 + 1e-4)
-
+    # weights = 1.0 / (peak_signal ** 2 + 1e-4)
+    weights = None
     try:
         popt, _ = curve_fit(
             model,
@@ -441,6 +465,121 @@ def apply_publication_style(ax, pc):
 
 
 def make_ordered_legend(ax, pc, n_peaks=None):
+    handles, labels = ax.get_legend_handles_labels()
+
+    peak_items = []
+    other_items = {}
+
+    for h, lab in zip(handles, labels):
+        if ('eV' in lab and '%' in lab) or lab.startswith('peak'):
+            peak_items.append((h, lab))
+        else:
+            other_items[lab] = h
+
+    ordered_handles = [h for h, _ in peak_items]
+    ordered_labels = [lab for _, lab in peak_items]
+
+    for lab in ['sum', 'background', 'raw']:
+        if lab in other_items:
+            ordered_handles.append(other_items[lab])
+            ordered_labels.append(lab)
+
+    if ordered_handles:
+        leg = ax.legend(
+            ordered_handles,
+            ordered_labels,
+            loc='upper right',
+            bbox_to_anchor=(1.00, 0.98),
+            borderaxespad=0.0,
+            fontsize=pc.get('legend_fontsize', 8),
+            frameon=False,
+            fancybox=False,
+            borderpad=0.15,
+            handlelength=1.5,
+            handletextpad=0.5,
+            labelspacing=0.35
+        )
+        for text in leg.get_texts():
+            text.set_fontweight(pc.get('legend_fontweight', 'bold'))
+        return leg
+    return None
+    handles, labels = ax.get_legend_handles_labels()
+
+    peak_items = []
+    other_items = {}
+
+    for h, lab in zip(handles, labels):
+        # 新格式峰标签：例如 "916.0 eV, 17.57%"
+        if ('eV' in lab and '%' in lab) or lab.startswith('peak'):
+            peak_items.append((h, lab))
+        else:
+            other_items[lab] = h
+
+    ordered_handles = [h for h, _ in peak_items]
+    ordered_labels = [lab for _, lab in peak_items]
+
+    for lab in ['sum', 'background', 'raw']:
+        if lab in other_items:
+            ordered_handles.append(other_items[lab])
+            ordered_labels.append(lab)
+
+    if ordered_handles:
+        leg = ax.legend(
+            ordered_handles,
+            ordered_labels,
+            loc='upper right',
+            bbox_to_anchor=(0.98, 0.98),
+            borderaxespad=0.0,
+            fontsize=pc.get('legend_fontsize', 8),
+            frameon=False,
+            fancybox=False,
+            borderpad=0.15,
+            handlelength=1.5,
+            handletextpad=0.5,
+            labelspacing=0.35
+        )
+        for text in leg.get_texts():
+            text.set_fontweight(pc.get('legend_fontweight', 'bold'))
+        return leg
+    return None
+    handles, labels = ax.get_legend_handles_labels()
+
+    peak_items = []
+    other_items = {}
+
+    for h, lab in zip(handles, labels):
+        if ('eV' in lab and '%' in lab) or lab.startswith('peak'):
+            peak_items.append((h, lab))
+        else:
+            other_items[lab] = h
+
+    ordered_handles = [h for h, _ in peak_items]
+    ordered_labels = [lab for _, lab in peak_items]
+
+    for lab in ['sum', 'background', 'raw']:
+        if lab in other_items:
+            ordered_handles.append(other_items[lab])
+            ordered_labels.append(lab)
+
+    if ordered_handles:
+        leg = ax.legend(
+            ordered_handles,
+            ordered_labels,
+            loc='upper right',
+            bbox_to_anchor=(0.98, 0.98),
+            borderaxespad=0.0,
+            fontsize=pc.get('legend_fontsize', 8),
+            frameon=False,
+            fancybox=False,
+            borderpad=0.15,
+            handlelength=1.5,
+            handletextpad=0.5,
+            labelspacing=0.35
+        )
+        for text in leg.get_texts():
+            text.set_fontweight(pc.get('legend_fontweight', 'bold'))
+        return leg
+    return None
     desired_order = []
     if n_peaks is not None:
         desired_order.extend([f'peak{i+1}' for i in range(n_peaks)])
@@ -459,8 +598,8 @@ def make_ordered_legend(ax, pc, n_peaks=None):
         leg = ax.legend(
             ordered_handles,
             ordered_labels,
-            loc='upper left',
-            bbox_to_anchor=(0.02, 0.98),
+            loc='upper right',
+            bbox_to_anchor=(0.98, 0.98),
             borderaxespad=0.0,
             fontsize=pc.get('legend_fontsize', 8),
             frameon=False,
@@ -652,6 +791,56 @@ def get_songti_fontproperties(size=None, weight='normal'):
             return fm.FontProperties(fname=fpath, size=size, weight=weight)
     return fm.FontProperties(size=size, weight=weight)
 
+def peak_assign_ce3d(cen):
+    """
+    仅用于 Ce 3d：根据峰位返回 Ce 3d 的经验归属标签
+    例如：
+    916.0 -> "u''', Ce4+"
+    885.0 -> "v', Ce3+"
+    """
+
+    assignments = [
+        (916.5, "u''', Ce4+"),
+        (906.8, "u'', Ce4+"),
+        (900.5, "u, Ce4+"),
+        (898.0, "u0 / v''', Ce3+ / Ce4+"),
+        (888.5, "v'', Ce4+"),
+        (885.0, "v', Ce3+"),
+        (882.0, "v, Ce4+"),
+        (880.5, "v0, Ce3+"),
+    ]
+
+    best_label = "unassigned"
+    best_diff = 1e9
+
+    for ref_cen, label in assignments:
+        diff = abs(cen - ref_cen)
+        if diff < best_diff:
+            best_diff = diff
+            best_label = label
+
+    return best_label
+
+
+def format_peak_legend_label(cen, area_pct, sample_name="", filename=""):
+    """
+    只在 Ce 3d 情况下显示：
+        916.0 eV (u''', Ce4+), 17.57%
+    其他元素显示：
+        916.0 eV, 17.57%
+    """
+
+    text_to_check = f"{sample_name} {filename}".lower()
+
+    # 只对 Ce 3d 启用特殊标签
+    is_ce3d = ("ce3d" in text_to_check) or ("ce 3d" in text_to_check) or ("ce-3d" in text_to_check)
+
+    if is_ce3d:
+        assign_text = peak_assign_ce3d(cen)
+        return f"{cen:.1f} eV ({assign_text}), {area_pct:.2f}%"
+    else:
+        return f"{cen:.1f} eV, {area_pct:.2f}%"
+
 def plot_result(ax, be, intensity, sample_name, filename, shift):
     if be is None or len(be) == 0:
         ax.set_title(f"{sample_name} (无数据)")
@@ -663,10 +852,12 @@ def plot_result(ax, be, intensity, sample_name, filename, shift):
         return
 
     popt, n_peaks, max_val, bg_curve = fit_spectrum(be_roi, int_roi, sample_name)
-    norm_int = int_roi / max_val
     pc = PLOTTING_CONFIG
 
-    # 原始数据点：空心黑边圆点
+    # 统一使用归一化强度
+    norm_int = int_roi / max_val if max_val != 0 else int_roi
+
+    # 画 raw
     dp_args = pc['data_point'].copy()
     if 'size' in dp_args:
         dp_args['s'] = dp_args.pop('size')
@@ -677,22 +868,27 @@ def plot_result(ax, be, intensity, sample_name, filename, shift):
     title_str = f"{sample_name} [{clean_filename}]"
 
     if popt is not None:
-        x_smooth = np.linspace(be_roi.min(), be_roi.max(), 600)
+        x_smooth = np.linspace(be_roi.min(), be_roi.max(), 800)
+
+        # 背景插值到平滑网格
         bg_smooth = np.interp(x_smooth, be_roi, bg_curve)
 
+        # 峰模型与总拟合
         model = make_model(n_peaks)
-        y_fit = model(x_smooth, *popt) + bg_smooth
+        y_model = model(x_smooth, *popt)    # 仅峰，归一化尺度
+        y_fit = y_model + bg_smooth         # 总拟合 = 峰 + 背景
 
-        # 背景线
+        # 画 background
         bg_style = pc['background_line'].copy()
         bg_style['label'] = 'background'
         ax.plot(x_smooth, bg_smooth, **bg_style)
 
-        # 总拟合曲线
+        # 画 sum
         fit_style = pc['fit_curve'].copy()
         fit_style['label'] = 'sum'
         ax.plot(x_smooth, y_fit, **fit_style)
 
+        # 颜色
         cmap_name = pc.get('peak_cmap', 'Set3')
         cmap = plt.get_cmap(cmap_name)
         if n_peaks == 1:
@@ -700,43 +896,36 @@ def plot_result(ax, be, intensity, sample_name, filename, shift):
         else:
             colors = [cmap(v) for v in np.linspace(0.15, 0.85, n_peaks)]
 
-        total_area = 0.0
-        areas = []
-        for i in range(n_peaks):
-            a, _, w, e = popt[i * 4:(i + 1) * 4]
-            area = a * w * (1.065 + 0.506 * e)
-            areas.append(area)
-            total_area += area
+        # 计算每个分峰曲线和面积
+        peak_curves = []
+        peak_areas = []
 
         for i in range(n_peaks):
-            a, c, w, e = popt[i * 4:(i + 1) * 4]
-            y_component = pseudo_voigt(x_smooth, a, c, w, e)
-            y_sub = y_component + bg_smooth
-            ratio = (areas[i] / total_area) * 100 if total_area > 0 else 0
+            amp, cen, wid, eta = popt[i * 4:(i + 1) * 4]
+            y_peak = pseudo_voigt(x_smooth, amp, cen, wid, eta)   # 归一化尺度
+            peak_curves.append(y_peak)
+
+            area = abs(np.trapz(y_peak, x_smooth))
+            peak_areas.append(area)
+
+        total_area = sum(peak_areas)
+
+        # 画各分峰，并把面积百分比放进图例
+        for i in range(n_peaks):
+            amp, cen, wid, eta = popt[i * 4:(i + 1) * 4]
+            y_peak = peak_curves[i]
+            area_pct = peak_areas[i] / total_area * 100 if total_area > 0 else 0
 
             ax.fill_between(
                 x_smooth,
                 bg_smooth,
-                y_sub,
-                color=colors[i],
-                alpha=pc.get('peak_alpha', 0.75),
-                edgecolor=colors[i],
+                bg_smooth + y_peak,
+                color=colors[i % len(colors)],
+                alpha=pc.get('peak_alpha', 0.55),
+                edgecolor=colors[i % len(colors)],
                 linewidth=pc.get('peak_edgewidth', 0.8),
-                label=f'peak{i + 1}'
+                label=format_peak_legend_label(cen, area_pct, sample_name, filename)
             )
-
-            if pc.get('show_peak_ratio_text', True):
-                peak_height = pseudo_voigt(np.array([c]), a, c, w, e)[0]
-                text_y = np.interp(c, x_smooth, bg_smooth) + 0.55 * peak_height
-                ax.text(
-                    c,
-                    text_y,
-                    f'{ratio:.2f}%',
-                    ha='center',
-                    va='center',
-                    fontsize=pc.get('peak_ratio_fontsize', 10),
-                    fontweight='bold'
-                )
 
         if pc.get('show_title', False):
             ax.set_title(title_str, fontsize=pc.get('title_fontsize', 14), fontweight='bold')
@@ -745,7 +934,6 @@ def plot_result(ax, be, intensity, sample_name, filename, shift):
     else:
         ax.set_title(f"{title_str} - 未检测到峰")
 
-    # label_fp = get_axis_label_fontproperties(pc)
     label_fp = get_songti_fontproperties(
         size=pc.get('label_fontsize', 10),
         weight=pc.get('label_fontweight', 'bold')
@@ -763,7 +951,6 @@ def plot_result(ax, be, intensity, sample_name, filename, shift):
         labelpad=10
     )
 
-    # 如果字体本身没有真正 bold，就用描边做“视觉加粗”
     xlabel_obj.set_path_effects([
         pe.withStroke(linewidth=0.6, foreground='black')
     ])
@@ -776,10 +963,39 @@ def plot_result(ax, be, intensity, sample_name, filename, shift):
 
     apply_publication_style(ax, pc)
     make_ordered_legend(ax, pc, n_peaks=n_peaks if popt is not None else None)
-
 # ==========================================
 # 8. 主程序入口
 # ==========================================
+import re
+import os
+
+def make_output_figure_name(sample_name, source_txt_path, ext=".png"):
+    """
+    根据样品名 + 原始 txt 文件名，生成可追溯的输出图片文件名
+    例：
+    sample_name = "SNDC-NonCrystl-Ce3d"
+    source_txt_path = "C:/.../zhangshuning-SNPC-noncrystl.vms.txt"
+
+    输出：
+    SNDC-NonCrystl-Ce3d__src-zhangshuning-SNPC-noncrystl.vms.png
+    """
+    src_base = os.path.basename(source_txt_path)
+
+    # 去掉最后一个 .txt
+    if src_base.lower().endswith(".txt"):
+        src_base = src_base[:-4]
+
+    # 清理非法文件名字符
+    def clean_name(s):
+        s = re.sub(r'[\\/:*?"<>|]', '_', s)
+        s = s.strip()
+        return s
+
+    sample_name_clean = clean_name(sample_name)
+    src_base_clean = clean_name(src_base)
+
+    return f"{sample_name_clean}__src-{src_base_clean}{ext}"
+
 def main():
     input_files = FILE_CONFIG['input_files']
     sample_names = FILE_CONFIG['sample_names']
@@ -820,7 +1036,24 @@ def main():
     plt.tight_layout(pad=0.8)
 
     try:
-        outfile = PLOTTING_CONFIG['output']['filename']
+        base_outfile = PLOTTING_CONFIG['output']['filename']
+        output_dir = os.path.dirname(base_outfile)
+        output_ext = os.path.splitext(base_outfile)[1] or ".png"
+
+        # 用当前 main() 里已经存在的 input_files 生成可追溯文件名
+        src_names = []
+        for fp in input_files:
+            src_base = os.path.basename(fp)
+            if src_base.lower().endswith(".txt"):
+                src_base = src_base[:-4]
+            src_names.append(src_base)
+
+        src_part = "+".join(src_names)
+
+        outfile_stem = os.path.splitext(os.path.basename(base_outfile))[0]
+        outfile_name = f"{outfile_stem}__src-{src_part}{output_ext}"
+        outfile = os.path.join(output_dir, outfile_name) if output_dir else outfile_name
+
         plt.savefig(outfile, dpi=PLOTTING_CONFIG['output'].get('dpi', 300))
         print(f"\nDone! 结果已保存至: {outfile}")
     except Exception as e:

@@ -2,7 +2,7 @@ import os
 
 # ==========================================
 # XPS分析配置文件 - O 1s 专用版
-# 目标：在当前“两峰自动拟合”框架下，让总拟合曲线尽可能贴近真实数据点
+# 目标：优先提高左侧宽峰（约 531–534 eV）的贴合度
 # ==========================================
 
 SPECTRUM_CONFIG = {
@@ -25,52 +25,55 @@ DATA_PROCESSING_CONFIG = {
     'parse_skip_header': 12,
     'interleave_check_ratio': 5,
 
-    # 平滑不要太强，也不要太弱
     'savgol_poly_order': 3,
     'calibration_smooth_window': 11,
-    'peak_finding_smooth_window': 5,
+    'peak_finding_smooth_window': 3,
 
-    # Shirley 背景：取中等偏稳的设置
-    'shirley_anchor_window': 5,
-    'shirley_max_iters': 100,
-    'shirley_tol': 1e-5
+    # AsLS / 下包络基线参数
+    'baseline_lam': 1e6,
+    'baseline_p': 0.001,
+    'baseline_niter': 30,
 }
 
 # ==========================================
 # 自动寻峰参数
-# 目标：稳定识别两个主峰，不额外乱拆
+# 目标：稳定识别两个主峰，但让左峰初始位置更灵活
 # ==========================================
 PEAK_DETECTION_CONFIG = {
-    'prominence': 0.011,
-    'width': 0.7,
-    'distance': 0.9,
-    'height': 0.015,
+    'prominence': 0.009,
+    'width': 0.6,
+    'distance': 0.8,
+    'height': 0.012,
 }
 
+MANUAL_PEAK_CONFIG = {
+    'enabled': False,
+    'manual_centers': [],
+    'merge_tolerance': 0.6,
+}
 # ==========================================
 # 拟合参数
-# 目标：全区间折中最优，而不是只顾中间或只顾两端
+# 目标：放宽左峰，使其更贴近 531–534 eV 区域原始数据
 # ==========================================
 FITTING_PARAMS = {
-    # 比“过宽版本”收一点，比“过窄版本”放一点
-    'initial_width_guess': 1.25,
+    # 比当前版本略放宽，让左峰不至于太尖太窄
+    'initial_width_guess': 1.45,
 
-    # 弱峰允许参与，但不过度放大假峰
+    # 弱峰仍允许参与
     'min_amplitude_guess': 0.008,
 
-    # 峰宽区间采用中庸值，避免两端抬高，也避免中间塌陷
+    # 放宽峰宽上限，让左侧宽峰能吃住更大范围
     'width_min': 0.35,
-    'width_max': 2.8,
+    'width_max': 3.6,
 
-    # 峰中心允许适中漂移
-    'center_drift': 1.2,
+    # 允许峰中心更自由一点，改善左峰位置
+    'center_drift': 1.6,
 
     'initial_eta': 0.5,
     'eta_min': 0.0,
     'eta_max': 1,
 
-    # 给足拟合迭代次数
-    'solver_maxfev': 60000
+    'solver_maxfev': 80000
 }
 
 def get_plotting_config():
@@ -83,7 +86,7 @@ def get_plotting_config():
         except Exception:
             output_dir = "."
 
-    base_filename = f"XPS_{region_name.replace(' ', '_')}_SNDC_Analysis_6.png"
+    base_filename = f"XPS_{region_name.replace(' ', '_')}_SNDC_Analysis_7.png"
     full_path = os.path.join(output_dir, base_filename)
 
     return {
@@ -157,7 +160,7 @@ PLOTTING_CONFIG = get_plotting_config()
 
 FILE_CONFIG = {
     'input_files': [
-        'zhangshuning-SNPC.vms.txt'
+        'YXY12_Sample2.vms.txt'
     ],
     'sample_names': [
         'SNDC-NonCrystl-O1s'

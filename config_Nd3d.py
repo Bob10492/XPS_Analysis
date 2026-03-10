@@ -22,29 +22,42 @@ DATA_PROCESSING_CONFIG = {
     'interleave_check_ratio': 5,
     'savgol_poly_order': 3,
     'calibration_smooth_window': 11,
-    'peak_finding_smooth_window': 7,
-    'shirley_anchor_window': 5,
-    'shirley_max_iters': 50,
-    'shirley_tol': 1e-5
+    'peak_finding_smooth_window': 20,
+
+    # 新的基线参数
+    'baseline_lam': 1e6,
+    'baseline_p': 0.001,
+    'baseline_niter': 30,
 }
 
 PEAK_DETECTION_CONFIG = {
-    'prominence': 0.012,
-    'width': 1.0,
-    'distance': 1.5,
-    'height': 0.02,
+    'prominence': 0.005,
+    'width': 0.25,
+    'distance': 0.8,
+    'height': 0.001,
+}
+
+MANUAL_PEAK_CONFIG = {
+    # 手动补峰位置（单位 eV）
+    # 先按你现在图里的两个漏峰来补
+    'enabled': True,
+    'manual_centers': [993.5, 987,977.3],
+
+    # 只有当自动寻峰结果附近没有峰时，才补
+    # 表示：如果某个手动峰位 ±0.6 eV 内已经有自动峰，就不重复补
+    'merge_tolerance': 0.6,
 }
 
 FITTING_PARAMS = {
-    'initial_width_guess': 2.0,
-    'min_amplitude_guess': 0.02,
-    'width_min': 0.8,
-    'width_max': 4.5,
-    'center_drift': 1.5,
-    'initial_eta': 0.5,
+    'initial_width_guess': 1.2,
+    'min_amplitude_guess': 0.002,
+    'width_min': 0.1,
+    'width_max': 5.0,
+    'center_drift': 0.8,
+    'initial_eta': 0.35,
     'eta_min': 0.0,
     'eta_max': 1,
-    'solver_maxfev': 30000
+    'solver_maxfev': 50000
 }
 
 def get_plotting_config():
