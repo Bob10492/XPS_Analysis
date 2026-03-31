@@ -40,7 +40,7 @@ DATA_PROCESSING_CONFIG = {
 # 目标：稳定识别两个主峰，但让左峰初始位置更灵活
 # ==========================================
 PEAK_DETECTION_CONFIG = {
-    'prominence': 0.009,
+    'prominence': 0.007,
     'width': 0.6,
     'distance': 0.8,
     'height': 0.012,
@@ -48,8 +48,8 @@ PEAK_DETECTION_CONFIG = {
 
 MANUAL_PEAK_CONFIG = {
     'enabled': False,
-    'manual_centers': [],
-    'merge_tolerance': 0.6,
+    'manual_centers': [533.5],
+    'merge_tolerance': 0.3,
 }
 # ==========================================
 # 拟合参数
@@ -137,7 +137,7 @@ def get_plotting_config():
         'peak_ratio_fontsize': 11,
 
         'legend_location': 'upper left',
-        'legend_fontsize': 7,
+        'legend_fontsize': 13,
         'legend_fontweight': 'bold',
         'legend_handlelength': 1.5,
         'legend_labelspacing': 0.35,
@@ -160,7 +160,7 @@ PLOTTING_CONFIG = get_plotting_config()
 
 FILE_CONFIG = {
     'input_files': [
-        'YXY12_Sample2.vms.txt'
+        '800.vms.txt'
     ],
     'sample_names': [
         'SNDC-NonCrystl-O1s'

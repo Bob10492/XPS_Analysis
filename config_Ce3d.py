@@ -31,28 +31,49 @@ DATA_PROCESSING_CONFIG = {
 }
 
 MANUAL_PEAK_CONFIG = {
-    'enabled': False,
-    'manual_centers': [],
-    'merge_tolerance': 0.6,
+    'enabled': True,
+    'manual_centers': [886.5,  904.5],
+    'merge_tolerance': 0.1,
 }
 
 PEAK_DETECTION_CONFIG = {
-    'prominence': 0.010,
+    'prominence': 0.01,
     'width': 1.0,
     'distance': 1.5,
     'height': 0.02,
 }
 
 FITTING_PARAMS = {
-    'initial_width_guess': 2.0,
-    'min_amplitude_guess': 0.02,
-    'width_min': 0.8,
-    'width_max': 4.5,
-    'center_drift': 1.5,
+    'initial_width_guess': 1.6,
+    'min_amplitude_guess': 0.035,
+    'width_min': 0.6,
+    'width_max': 3.2,
+    'center_drift': 0.8,
     'initial_eta': 0.5,
     'eta_min': 0.0,
     'eta_max': 1,
-    'solver_maxfev': 30000
+    'solver_maxfev': 50000
+}
+
+CE3D_ASSIGNMENT_CONFIG = {
+    'high_be_cutoff': 918.5,
+    'low_be_cutoff': 878.5,
+
+    # Ce3+ / Ce4+ 重叠区
+    'overlap_regions': [
+        ((897.2, 899.2), "u0, Ce3+"),   # 更偏向 Ce3+ 的 u0 区
+    ],
+
+    'main_regions': [
+        ((915.5, 917.5), "u''', Ce4+"),
+        ((906.0, 907.8), "u'', Ce4+"),  # 改回 Ce4+
+        ((902.0, 904.5), "u', Ce3+"),   # Ce3+
+        ((899.3, 901.0), "u, Ce4+"),    # Ce4+
+        ((887.7, 889.3), "v'', Ce4+"),  # 改回 Ce4+
+        ((884.5, 886.2), "v', Ce3+"),   # Ce3+
+        ((881.3, 882.8), "v, Ce4+"),    # Ce4+
+        ((879.5, 881.2), "v0, Ce3+"),   # Ce3+
+    ]
 }
 
 def get_plotting_config():
@@ -116,7 +137,7 @@ def get_plotting_config():
         'peak_ratio_fontsize': 11,
 
         'legend_location': 'upper right',
-        'legend_fontsize': 7,
+        'legend_fontsize': 7.5,
         'legend_fontweight': 'bold',
         'legend_handlelength': 1.5,
         'legend_labelspacing': 0.35,
@@ -139,7 +160,7 @@ PLOTTING_CONFIG = get_plotting_config()
 
 FILE_CONFIG = {
     'input_files': [
-        'ZSN-700.txt'
+        '2.vms.txt'
     ],
     'sample_names': [
         'SNDC-NonCrystl-Ce3d'

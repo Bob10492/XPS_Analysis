@@ -31,7 +31,7 @@ DATA_PROCESSING_CONFIG = {
 }
 
 PEAK_DETECTION_CONFIG = {
-    'prominence': 0.005,
+    'prominence': 0.01,
     'width': 0.25,
     'distance': 0.8,
     'height': 0.001,
@@ -41,7 +41,7 @@ MANUAL_PEAK_CONFIG = {
     # 手动补峰位置（单位 eV）
     # 先按你现在图里的两个漏峰来补
     'enabled': True,
-    'manual_centers': [993.5, 987,977.3],
+    'manual_centers': [1001,993.5, 987,977.3],
 
     # 只有当自动寻峰结果附近没有峰时，才补
     # 表示：如果某个手动峰位 ±0.6 eV 内已经有自动峰，就不重复补
@@ -121,7 +121,7 @@ def get_plotting_config():
         'peak_ratio_fontsize': 11,
 
         'legend_location': 'upper left',
-        'legend_fontsize': 7,
+        'legend_fontsize': 15,
         'legend_fontweight': 'bold',
         'legend_handlelength': 1.5,
         'legend_labelspacing': 0.35,
@@ -144,7 +144,7 @@ PLOTTING_CONFIG = get_plotting_config()
 
 FILE_CONFIG = {
     'input_files': [
-        'zhangshuning-SNPC-noncrystl.vms.txt'
+        'zhangshuning-SNPC.vms.txt'
     ],
     'sample_names': [
         'SNDC-NonCrystl-Nd3d'
